@@ -95,6 +95,13 @@ class GlassesSdk {
   // Content sending
   Future<void> sendTeleprompterContent(String content) =>
       _method.invokeMethod('sendTeleprompterContent', {'content': content});
+
+  /// status: READY / STARTED / PAUSED, mode: TELEPROMPT / TRANSCRIPT / TRANSLATION
+  Future<void> sendTeleprompterStatus(String status, {String mode = 'TELEPROMPT'}) =>
+      _method.invokeMethod('sendTeleprompterStatus', {'status': status, 'mode': mode});
+
+  Future<void> sendTeleprompterTime(String time) =>
+      _method.invokeMethod('sendTeleprompterTime', {'time': time});
   Future<void> sendAIContent(String content) =>
       _method.invokeMethod('sendAIContent', {'content': content});
   Future<void> sendTranslateContent(String content) =>

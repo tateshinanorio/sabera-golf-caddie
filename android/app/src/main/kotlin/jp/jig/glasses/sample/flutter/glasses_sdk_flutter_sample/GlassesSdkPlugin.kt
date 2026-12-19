@@ -231,6 +231,16 @@ class GlassesSdkPlugin(private val activity: Activity) :
                 val content = call.argument<String>("content") ?: ""
                 runCommand(result) { it.sendTeleprompterContent(content) }
             }
+            // Official teleprompter controls (scroll start/pause, elapsed time)
+            "sendTeleprompterStatus" -> {
+                val st = app.jigglass.glass.CommandManager.TeleprompterStatus.valueOf(call.argument<String>("status") ?: "STARTED")
+                val md = app.jigglass.glass.CommandManager.TeleprompterMode.valueOf(call.argument<String>("mode") ?: "TELEPROMPT")
+                runCommand(result) { it.sendTeleprompterStatus(st, md) }
+            }
+            "sendTeleprompterTime" -> {
+                val t = call.argument<String>("time") ?: ""
+                runCommand(result) { it.sendTeleprompterTime(t) }
+            }
             "sendAIContent" -> {
                 val content = call.argument<String>("content") ?: ""
                 runCommand(result) { it.sendAiChatText(content) }

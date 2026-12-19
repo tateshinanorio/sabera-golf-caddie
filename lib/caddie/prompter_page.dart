@@ -30,6 +30,11 @@ class _PrompterPageState extends State<PrompterPage> {
   int _i = 0;
   StreamSubscription<GestureType>? _sub;
   bool _entered = false;
+  // Full-script mode: the official teleprompter scrolls the whole script itself.
+  bool _full = false;
+  bool _running = false;
+  Timer? _clock;
+  int _sec = 0;
 
   @override
   void initState() {
@@ -48,8 +53,51 @@ class _PrompterPageState extends State<PrompterPage> {
     } catch (_) {}
   }
 
+  Future<void> _startFull() async {
+    _clock?.cancel();
+    _sec = 0;
+    try {
+      await GlassesSdk.instance.sendTeleprompterContent(_script.join('\n\n'));
+      await Future.delayed(const Duration(milliseconds: 300));
+      await GlassesSdk.instance.sendTeleprompterStatus('STARTED');
+      await GlassesSdk.instance.sendTeleprompterTime('00:00');
+    } catch (_) {}
+    _running = true;
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!_running) return;
+      _sec++;
+      final t = '${(_sec ~/ 60).toString().padLeft(2, '0')}:${(_sec % 60).toString().padLeft(2, '0')}';
+      GlassesSdk.instance.sendTeleprompterTime(t).catchError((_) {});
+      if (mounted) setState(() {});
+    });
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _toggleRun() async {
+    _running = !_running;
+    try {
+      await GlassesSdk.instance.sendTeleprompterStatus(_running ? 'STARTED' : 'PAUSED');
+    } catch (_) {}
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _setFull(bool v) async {
+    _full = v;
+    _clock?.cancel();
+    _running = false;
+    if (v) {
+      await _startFull();
+    } else {
+      try {
+        await GlassesSdk.instance.sendTeleprompterStatus('READY');
+      } catch (_) {}
+      await _send();
+    }
+    if (mounted) setState(() {});
+  }
+
   Future<void> _send() async {
-    if (!_entered) return;
+    if (!_entered || _full) return;
     final text = '${_i + 1}/${_script.length}\n${_script[_i]}';
     try {
       await GlassesSdk.instance.sendTeleprompterContent(text);
@@ -62,6 +110,11 @@ class _PrompterPageState extends State<PrompterPage> {
   }
 
   void _onGesture(GestureType g) {
+    if (_full) {
+      if (g == GestureType.singleTap) _toggleRun();
+      if (g == GestureType.hold) _startFull();
+      return;
+    }
     switch (g) {
       case GestureType.singleTap:
         _go(_i + 1);
@@ -78,13 +131,20 @@ class _PrompterPageState extends State<PrompterPage> {
   @override
   void dispose() {
     _sub?.cancel();
+    _clock?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('台本 ${_i + 1}/${_script.length}')),
+      appBar: AppBar(
+        title: Text(_full ? '台本（全文） ${(_sec ~/ 60)}:${(_sec % 60).toString().padLeft(2, '0')}' : '台本 ${_i + 1}/${_script.length}'),
+        actions: [
+          const Text('全文'),
+          Switch(value: _full, onChanged: (v) => _setFull(v)),
+        ],
+      ),
       body: ListView.builder(
         padding: const EdgeInsets.all(16),
         itemCount: _script.length,
@@ -100,9 +160,15 @@ class _PrompterPageState extends State<PrompterPage> {
       bottomNavigationBar: Padding(
         padding: const EdgeInsets.all(12),
         child: Row(children: [
-          Expanded(child: OutlinedButton(onPressed: () => _go(_i - 1), child: const Text('前へ'))),
-          const SizedBox(width: 12),
-          Expanded(child: FilledButton(onPressed: () => _go(_i + 1), child: const Text('次へ'))),
+          if (_full) ...[
+            Expanded(child: OutlinedButton(onPressed: _startFull, child: const Text('最初から'))),
+            const SizedBox(width: 12),
+            Expanded(child: FilledButton(onPressed: _toggleRun, child: Text(_running ? '一時停止' : '再開'))),
+          ] else ...[
+            Expanded(child: OutlinedButton(onPressed: () => _go(_i - 1), child: const Text('前へ'))),
+            const SizedBox(width: 12),
+            Expanded(child: FilledButton(onPressed: () => _go(_i + 1), child: const Text('次へ'))),
+          ],
         ]),
       ),
     );
