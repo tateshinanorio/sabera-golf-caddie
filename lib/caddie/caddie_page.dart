@@ -177,6 +177,14 @@ class _CaddiePageState extends State<CaddiePage> {
     if (_entering || _inTeleprompter) return; // 二重呼び出し防止
     _entering = true;
     try {
+      // The 台本 screen may have left the official teleprompter scrolling with text on top:
+      // stop it, clear it and close any old canvas before drawing the radar.
+      await GlassesSdk.instance.sendTeleprompterStatus('READY');
+      await GlassesSdk.instance.sendTeleprompterContent(' ');
+      await GlassesSdk.instance.closeCanvas();
+      await Future.delayed(const Duration(milliseconds: 300));
+    } catch (_) {}
+    try {
       await GlassesSdk.instance.enterTeleprompterPage();
     } catch (_) {}
     await Future.delayed(const Duration(milliseconds: 800));

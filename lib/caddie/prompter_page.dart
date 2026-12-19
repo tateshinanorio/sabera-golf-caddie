@@ -132,6 +132,9 @@ class _PrompterPageState extends State<PrompterPage> {
   void dispose() {
     _sub?.cancel();
     _clock?.cancel();
+    // Leave the glasses clean for the Caddie radar: stop scrolling and clear the script.
+    GlassesSdk.instance.sendTeleprompterStatus('READY').catchError((_) {});
+    GlassesSdk.instance.sendTeleprompterContent(' ').catchError((_) {});
     super.dispose();
   }
 
