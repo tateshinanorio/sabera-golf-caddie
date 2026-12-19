@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'caddie/caddie_page.dart';
+import 'caddie/prompter_page.dart';
 import 'command_page.dart';
 import 'scan_page.dart';
 import 'src/glasses_sdk.dart';
@@ -45,6 +46,18 @@ class _HomePageState extends State<HomePage> {
             : const ScanPage();
         return Stack(children: [
           page,
+          Positioned(
+            right: 16,
+            bottom: 160,
+            child: FloatingActionButton.extended(
+              heroTag: 'prompter',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const PrompterPage()),
+              ),
+              icon: const Icon(Icons.record_voice_over),
+              label: const Text('台本'),
+            ),
+          ),
           Positioned(
             right: 16,
             bottom: 90,

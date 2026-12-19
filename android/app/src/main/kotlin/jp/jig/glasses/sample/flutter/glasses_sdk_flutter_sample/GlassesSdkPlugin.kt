@@ -6,6 +6,7 @@ import app.jigglass.glass.CommandManager
 import app.jigglass.glass.GlassClient
 import app.jigglass.glass.GlassManager
 import app.jigglass.glass.getGlassManager
+import app.jigglass.glass.captureScreenshot
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -40,6 +41,9 @@ class GlassesSdkPlugin(private val activity: Activity) :
     private var gestureJob: Job? = null
 
     fun initialize() {
+        // Glass screenshots (SDK 1.3.1) need development mode + device-log subscription before connecting.
+        app.jigglass.glass.GlassesSDK.setProd(false)
+        app.jigglass.glass.GlassesSDK.setSubscribeDeviceLogOnConnect(true)
         manager = getGlassManager(activity.applicationContext)
         startConnectionMonitoring()
     }
@@ -241,8 +245,47 @@ class GlassesSdkPlugin(private val activity: Activity) :
                 runCommand(result) { it.sendTranslateLanguage(source, target) }
             }
 
+            "captureScreenshot" -> {
+                val client = currentClient
+                if (client == null) {
+                    result.error("NOT_CONNECTED", "No device connected", null)
+                } else {
+                    scope.launch {
+                        try {
+                            val raw = withContext(Dispatchers.IO) { client.captureScreenshot() } ?: throw IllegalStateException("null screenshot")
+                            val head = raw.take(16).joinToString(" ") { "%02x".format(it) }
+                            Log.i("GlassSS", "bytes=${raw.size} head=$head")
+                            val out = withContext(Dispatchers.IO) { toPngIfNeeded(raw) }
+                            result.success(out)
+                        } catch (e: Throwable) {
+                            Log.e("GlassSS", "capture failed", e)
+                            result.error("SCREENSHOT_ERROR", e.toString(), null)
+                        }
+                    }
+                }
+            }
+
             else -> result.notImplemented()
         }
+    }
+
+    private fun toPngIfNeeded(raw: ByteArray): ByteArray {
+        if (raw.size > 4 && raw[0] == 0x89.toByte() && raw[1] == 0x50.toByte()) return raw
+        // SABERA H1 returns the frame as raw 8-bit gray, 640x480 (verified 2026-12-19).
+        if (raw.size == 640 * 480) {
+            val px = IntArray(raw.size) { val v = raw[it].toInt() and 0xFF; (0xFF shl 24) or (v shl 16) or (v shl 8) or v }
+            val gray = android.graphics.Bitmap.createBitmap(px, 640, 480, android.graphics.Bitmap.Config.ARGB_8888)
+            val out = java.io.ByteArrayOutputStream()
+            gray.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            return out.toByteArray()
+        }
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        if (bmp != null) {
+            val bos = java.io.ByteArrayOutputStream()
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos)
+            return bos.toByteArray()
+        }
+        return raw
     }
 
     private fun runCommand(result: MethodChannel.Result, block: (CommandManager) -> Unit) {

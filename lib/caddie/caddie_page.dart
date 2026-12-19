@@ -1,11 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 
 import '../src/glasses_sdk.dart';
 import 'caddie_views.dart';
+import 'glass_mirror.dart';
 import 'glass_radar.dart';
 import 'golf_engine.dart';
 
@@ -46,6 +51,62 @@ class _CaddiePageState extends State<CaddiePage> {
   DateTime? _detailSentAt;
   int? _detailImgId;
   bool _detailReentered = false;
+  // weather (real data, open-meteo)
+  Timer? _wxTimer;
+  bool _wxOk = false;
+  double _wxTemp = 0, _wxHum = 0, _wxSpeed = 0, _wxDir = 0;
+  int _wxCode = 0;
+
+  static String _wxWord(int c) {
+    if (c == 0) return 'CLEAR';
+    if (c <= 3) return 'CLOUDY';
+    if (c == 45 || c == 48) return 'FOG';
+    if (c >= 51 && c <= 67) return 'RAIN';
+    if (c >= 71 && c <= 77) return 'SNOW';
+    if (c >= 80 && c <= 82) return 'SHOWER';
+    if (c >= 95) return 'STORM';
+    return 'CLOUDY';
+  }
+
+  static String _compass(double d) {
+    const n = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    return n[(((d % 360) + 360) % 360 / 45).round() % 8];
+  }
+
+  Future<void> _fetchWeather() async {
+    final cl = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await cl
+          .getUrl(Uri.parse('https://api.open-meteo.com/v1/forecast?latitude=35.956&longitude=136.184'
+              '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m'
+              '&wind_speed_unit=ms'))
+          .timeout(const Duration(seconds: 5));
+      final res = await req.close().timeout(const Duration(seconds: 5));
+      final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 5));
+      final cur = (jsonDecode(body) as Map)['current'] as Map;
+      _wxTemp = (cur['temperature_2m'] as num).toDouble();
+      _wxHum = (cur['relative_humidity_2m'] as num).toDouble();
+      _wxCode = (cur['weather_code'] as num).toInt();
+      _wxSpeed = (cur['wind_speed_10m'] as num).toDouble();
+      _wxDir = (cur['wind_direction_10m'] as num).toDouble();
+      _wxOk = true;
+      if (mounted) setState(() {});
+    } catch (_) {
+    } finally {
+      cl.close(force: true);
+    }
+  }
+
+  Widget _wxLine() => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Text(
+          _wxOk
+              ? '鯖江 ${_wxWord(_wxCode)} ${_wxTemp.toStringAsFixed(1)}°C ${_wxHum.round()}% '
+                  '風 ${_compass(_wxDir)} ${_wxSpeed.toStringAsFixed(1)}m/s（実測API）'
+              : '鯖江 天気 --（取得中）',
+          style: const TextStyle(fontSize: 12, color: Colors.white70),
+        ),
+      );
   int? _pinKey;
   int? _windKey;
   static const int _lx = 72, _rx = 360, _gy = 70;
@@ -53,6 +114,8 @@ class _CaddiePageState extends State<CaddiePage> {
   @override
   void initState() {
     super.initState();
+    _fetchWeather();
+    _wxTimer = Timer.periodic(const Duration(minutes: 10), (_) => _fetchWeather());
     e.addListener(_onEngine);
     try {
       _connSub = GlassesSdk.instance.connectionState.listen(_onConn, onError: (_) {});
@@ -72,13 +135,26 @@ class _CaddiePageState extends State<CaddiePage> {
   void _onGesture(GestureType g) {
     switch (g) {
       case GestureType.singleTap:
+        // Radar screen: single tap freezes / releases the pin & wind direction.
+        // (Swing starts by looking down = auto address, or by hold.)
+        if (_radar && e.phase == Phase.preShot) {
+          _frozen = !_frozen;
+          _frozenHeading = e.headingDeg;
+          if (mounted) setState(() {});
+          break;
+        }
         e.mainAction();
         break;
       case GestureType.doubleTap:
         e.secondaryAction();
         break;
       case GestureType.hold:
-        e.holdAction();
+        if (e.phase == Phase.preShot) {
+          _frozen = false;
+          e.mainAction(); // start swing manually
+        } else {
+          e.holdAction();
+        }
         break;
     }
   }
@@ -169,10 +245,15 @@ class _CaddiePageState extends State<CaddiePage> {
         return 'HOLE ${e.holeIndex + 1} END';
       case Phase.gameOver:
         return 'ROUND END';
+      case Phase.preShot:
+        return _frozen ? 'HOLD' : '';
       default:
         return '';
     }
   }
+
+  bool _frozen = false;
+  double _frozenHeading = 0;
 
   void _radarSchedule({bool force = false}) {
     if (force) {
@@ -235,6 +316,60 @@ class _CaddiePageState extends State<CaddiePage> {
     ];
   }
 
+  DashData _dashData() {
+    final d = DashData();
+    final par = e.hole.par;
+    d.par = par;
+    d.holeNo = e.holeIndex + 1;
+    d.wxOk = _wxOk;
+    d.wxTemp = _wxTemp;
+    d.wxHum = _wxHum;
+    d.wxSpeed = _wxSpeed;
+    d.wxDir = _wxDir;
+    d.wxCode = _wxCode;
+    d.wxWord = _wxWord(_wxCode);
+    d.wxCompass = _compass(_wxDir);
+    d.holeStrokes = List<int?>.from(e.holeStrokes);
+    d.holePars = [for (final h in holes) h.par];
+    if (e.phase == Phase.holeDone || e.phase == Phase.gameOver) {
+      final st = e.holeStrokes[e.holeIndex] ?? e.strokeCount;
+      d.holeEnd = true;
+      d.gameOver = e.phase == Phase.gameOver;
+      d.strokes = st;
+      d.scoreName = GolfEngine.scoreName(st - par).toUpperCase();
+      d.diffStr = GolfEngine.fmtScore(st - par);
+      return d;
+    }
+    d.imu = e.swingImu;
+    d.headDeg = e.headUpDeg.toDouble();
+    d.judgeWord = e.judgment == 'HEAD_UP_WARNING' ? 'HEAD UP' : e.judgment == 'NICE_SHOT' ? 'NICE' : 'OK';
+    d.addrPitch = e.swingAddrPitch;
+    d.aimDeg = e.swingAimDeg;
+    d.tempo = (e.swingTempo * 10).round() / 10;
+    d.peakDps = e.swingPeakDps;
+    return d;
+  }
+
+  Future<void> _dumpPanels(List<Uint8List> panels, bool b) async {
+    if (!kDebugMode) return;
+    try {
+      for (var i = 0; i < panels.length; i++) {
+        final g = panels[i];
+        final rgba = Uint8List(g.length * 4);
+        for (var k = 0; k < g.length; k++) {
+          rgba[k * 4] = rgba[k * 4 + 1] = rgba[k * 4 + 2] = g[k];
+          rgba[k * 4 + 3] = 255;
+        }
+        final comp = Completer<ui.Image>();
+        ui.decodeImageFromPixels(rgba, GlassRadar.panel, GlassRadar.panel, ui.PixelFormat.rgba8888, comp.complete);
+        final img = await comp.future;
+        final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+        final t = DateTime.now().millisecondsSinceEpoch;
+        await File('${Directory.systemTemp.path}/dash_${t}_$i.png').writeAsBytes(bd!.buffer.asUint8List());
+      }
+    } catch (_) {}
+  }
+
   Future<bool> _radarDetailStep() async {
     final want = e.phase == Phase.postShot || e.phase == Phase.holeDone || e.phase == Phase.gameOver;
     if (_trans) return true;
@@ -244,7 +379,7 @@ class _CaddiePageState extends State<CaddiePage> {
       // by the glasses): remove radar images, details are sent as canvas text elements.
       for (final id in const [6, 7, 1, 2]) {
         try {
-          await GlassesSdk.instance.removeCanvasImage(id).timeout(const Duration(seconds: 2));
+          await GlassMirror.remove(id).timeout(const Duration(seconds: 2));
         } catch (_) {}
       }
       // Hide radar labels/status (they overlapped the details): overwrite with blanks.
@@ -262,11 +397,10 @@ class _CaddiePageState extends State<CaddiePage> {
           try {
             final n = GlassRadar.burstSize(scale);
             final img = await GlassRadar.niceBurstFrame(scale, alt);
-            await GlassesSdk.instance
-                .sendCanvasImage(id: id, x: (576 - n) ~/ 2, y: (360 - n) ~/ 2, w: n, h: n, bytes: img)
+            await GlassMirror.send(id, (576 - n) ~/ 2, (360 - n) ~/ 2, n, n, img)
                 .timeout(const Duration(seconds: 3));
             if (prev != null) {
-              await GlassesSdk.instance.removeCanvasImage(prev).timeout(const Duration(seconds: 2));
+              await GlassMirror.remove(prev).timeout(const Duration(seconds: 2));
             }
           } catch (_) {}
           prev = id;
@@ -274,7 +408,7 @@ class _CaddiePageState extends State<CaddiePage> {
         }
         await Future.delayed(const Duration(milliseconds: 700));
         try {
-          await GlassesSdk.instance.removeCanvasImage(prev!).timeout(const Duration(seconds: 2));
+          await GlassMirror.remove(prev!).timeout(const Duration(seconds: 2));
         } catch (_) {}
         await Future.delayed(const Duration(milliseconds: 300));
       }
@@ -287,7 +421,7 @@ class _CaddiePageState extends State<CaddiePage> {
     } else if (!want && _detail) {
       _trans = true;
       try {
-        await GlassesSdk.instance.closeCanvas();
+        await GlassMirror.close();
       } catch (_) {}
       await Future.delayed(const Duration(milliseconds: 500));
       _detail = false;
@@ -299,27 +433,32 @@ class _CaddiePageState extends State<CaddiePage> {
       _trans = false;
     }
     if (_detail) {
-      final t = _detailText();
+      final dd = _dashData();
+      final t = dd.key();
       final now = DateTime.now();
       final age = _detailSentAt == null ? 1 << 30 : now.difference(_detailSentAt!).inMilliseconds;
-      // Details as an IMAGE (canvas text elements did not show). Sent only when the content
-      // changes — no periodic resend (remove+resend made it blink). On change, show the new image
-      // under the other id first, then remove the old one, so there is never a blank moment.
+      // Dashboard = 3 image panels. Sent only when the content changes; the new set goes out under
+      // the alternate id set, then the old set is removed (never remove+resend the same id).
       if (t != _detailSent) {
         _detailSent = t;
         _detailSentAt = now;
-        final old = _detailImgId;
-        final id = old == 2 ? 1 : 2;
+        final old = _detailImgId; // 1 = set A, 2 = set B
+        final useB = old == 1;
+        final ids = useB ? const [6, 7, 0] : const [1, 2, 5];
         try {
-          const n = GlassRadar.burst;
-          final img = await GlassRadar.detailImage(_detailCanvasLines());
-          await GlassesSdk.instance
-              .sendCanvasImage(id: id, x: (576 - n) ~/ 2, y: 16, w: n, h: n, bytes: img)
-              .timeout(const Duration(seconds: 3));
-          _detailImgId = id;
+          final panels = await GlassRadar.dashboardPanels(dd);
+          _dumpPanels(panels, useB);
+          const xs = [12, 200, 388];
+          for (var i = 0; i < 3; i++) {
+            await GlassMirror.send(ids[i], xs[i], 60, GlassRadar.panel, GlassRadar.panel, panels[i])
+                .timeout(const Duration(seconds: 3));
+          }
+          _detailImgId = useB ? 2 : 1;
           if (old != null) {
             await Future.delayed(const Duration(milliseconds: 400));
-            await GlassesSdk.instance.removeCanvasImage(old).timeout(const Duration(seconds: 2));
+            for (final id in (useB ? const [1, 2, 5] : const [6, 7, 0])) {
+              await GlassMirror.remove(id).timeout(const Duration(seconds: 2));
+            }
           }
         } catch (_) {}
       }
@@ -335,8 +474,10 @@ class _CaddiePageState extends State<CaddiePage> {
       if (_connected && _radar) _radarTimer = Timer(const Duration(milliseconds: 300), _radarFlush);
       return;
     }
-    final pinRel = _rel(e.pinBearing - e.headingDeg);
-    final windRel = _rel(e.windToDeg - e.headingDeg);
+    if (_frozen && e.phase != Phase.preShot) _frozen = false;
+    final hd = _frozen ? _frozenHeading : e.headingDeg;
+    final pinRel = _rel(e.pinBearing - hd);
+    final windRel = _rel(e.windToDeg - hd);
     final pin5 = (pinRel / 5).round() * 5;
     final wind5 = (windRel / 5).round() * 5;
     final status = _radarStatus();
@@ -359,11 +500,9 @@ class _CaddiePageState extends State<CaddiePage> {
       if (!_bgSent) {
         _bgSent = true;
         final bg = await GlassRadar.background();
-        await GlassesSdk.instance
-            .sendCanvasImage(id: 1, x: _lx, y: _gy, w: GlassRadar.bg, h: GlassRadar.bg, bytes: bg)
+        await GlassMirror.send(1, _lx, _gy, GlassRadar.bg, GlassRadar.bg, bg)
             .timeout(const Duration(seconds: 3));
-        await GlassesSdk.instance
-            .sendCanvasImage(id: 2, x: _rx, y: _gy, w: GlassRadar.bg, h: GlassRadar.bg, bytes: bg)
+        await GlassMirror.send(2, _rx, _gy, GlassRadar.bg, GlassRadar.bg, bg)
             .timeout(const Duration(seconds: 3));
         _pinKey = null;
         _windKey = null;
@@ -380,9 +519,8 @@ class _CaddiePageState extends State<CaddiePage> {
           final x = (_lx + cx + sin(a) * rr - GlassRadar.dotSize / 2).round();
           final y = (_gy + cx - cos(a) * rr - GlassRadar.dotSize / 2).round();
           final d = await GlassRadar.dot();
-          await GlassesSdk.instance.removeCanvasImage(6).timeout(const Duration(seconds: 2));
-          await GlassesSdk.instance
-              .sendCanvasImage(id: 6, x: x, y: y, w: GlassRadar.dotSize, h: GlassRadar.dotSize, bytes: d)
+          await GlassMirror.remove(6).timeout(const Duration(seconds: 2));
+          await GlassMirror.send(6, x, y, GlassRadar.dotSize, GlassRadar.dotSize, d)
               .timeout(const Duration(seconds: 2));
           _radarImgBusy = false;
         } else if (windIdx != _windKey) {
@@ -394,9 +532,8 @@ class _CaddiePageState extends State<CaddiePage> {
           final x = (_rx + cx + sin(a) * rr - GlassRadar.arrowSize / 2).round();
           final y = (_gy + cx - cos(a) * rr - GlassRadar.arrowSize / 2).round();
           final d = await GlassRadar.arrow(windIdx);
-          await GlassesSdk.instance.removeCanvasImage(7).timeout(const Duration(seconds: 2));
-          await GlassesSdk.instance
-              .sendCanvasImage(id: 7, x: x, y: y, w: GlassRadar.arrowSize, h: GlassRadar.arrowSize, bytes: d)
+          await GlassMirror.remove(7).timeout(const Duration(seconds: 2));
+          await GlassMirror.send(7, x, y, GlassRadar.arrowSize, GlassRadar.arrowSize, d)
               .timeout(const Duration(seconds: 2));
           _radarImgBusy = false;
         }
@@ -422,7 +559,7 @@ class _CaddiePageState extends State<CaddiePage> {
     } else {
       _radarTimer?.cancel();
       try {
-        await GlassesSdk.instance.closeCanvas();
+        await GlassMirror.close();
         await GlassesSdk.instance.enterTeleprompterPage();
       } catch (_) {}
       await Future.delayed(const Duration(milliseconds: 800));
@@ -471,6 +608,7 @@ class _CaddiePageState extends State<CaddiePage> {
 
   @override
   void dispose() {
+    _wxTimer?.cancel();
     _connSub?.cancel();
     _gestureSub?.cancel();
     _throttle?.cancel();
@@ -542,6 +680,7 @@ class _CaddiePageState extends State<CaddiePage> {
           children: [
             _header(),
             const SizedBox(height: 4),
+            _wxLine(),
             _imuRow(),
             const SizedBox(height: 4),
             Row(children: [
@@ -731,6 +870,24 @@ class _CaddiePageState extends State<CaddiePage> {
     );
   }
 
+  Future<void> _glassScreenshot() async {
+    String msg;
+    try {
+      final b = await GlassesSdk.instance.captureScreenshot().timeout(const Duration(seconds: 15));
+      if (b == null || b.isEmpty) {
+        msg = 'グラスSS: 空';
+      } else {
+        final path = '/data/data/jp.jig.sabera.app.sample.flutter/files/glass_ss_${DateTime.now().millisecondsSinceEpoch}.png';
+        await File(path).writeAsBytes(b);
+        msg = 'グラスSS保存 ${b.length}B';
+      }
+    } catch (err) {
+      msg = 'グラスSS失敗: $err';
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
   Widget _buttons() {
     final secondaryEnabled = e.phase == Phase.preShot || e.phase == Phase.swing;
     final secondaryLabel = e.phase == Phase.swing ? '顔を上げる' : 'クラブ変更';
@@ -770,6 +927,8 @@ class _CaddiePageState extends State<CaddiePage> {
             ),
           ),
         ),
+        const SizedBox(width: 8),
+        OutlinedButton(onPressed: _glassScreenshot, child: const Text('グラスSS', style: TextStyle(fontSize: 12))),
         const SizedBox(width: 8),
         Expanded(
           child: OutlinedButton(

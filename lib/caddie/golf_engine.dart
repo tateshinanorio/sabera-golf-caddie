@@ -85,6 +85,9 @@ class GolfEngine extends ChangeNotifier {
 
   // 向き
   double headingDeg = 0;
+  // measured swing metrics (IMU)
+  double swingAddrPitch = 0, swingAimDeg = 0, swingTempo = 0, swingPeakDps = 0;
+  bool swingImu = false;
   bool imuOn = false;
   HeadTracker? tracker;
   DateTime? _addrSince;
@@ -332,6 +335,10 @@ class GolfEngine extends ChangeNotifier {
     headUpFlag = false;
     swingValue = 0;
     _resolving = false;
+    final tr0 = tracker;
+    swingImu = tr0 != null && tr0.active;
+    swingAddrPitch = swingImu ? tr0!.pitchDeg : 0;
+    swingPeakDps = 0;
     _sw
       ..reset()
       ..start();
@@ -339,6 +346,8 @@ class GolfEngine extends ChangeNotifier {
     _tick = Timer.periodic(const Duration(milliseconds: 33), (_) {
       final ph = (_sw.elapsedMilliseconds % 1200) / 1200;
       swingValue = (ph < 0.5 ? ph * 2 : (1 - ph) * 2) * 100;
+      final tg = tracker;
+      if (tg != null && tg.active) swingPeakDps = max(swingPeakDps, tg.gyroMagDps);
       notifyListeners();
     });
     notifyListeners();
@@ -349,6 +358,14 @@ class GolfEngine extends ChangeNotifier {
     _tick = null;
     final v = swingValue;
     final t = tracker;
+    swingTempo = _sw.elapsedMilliseconds / 1000.0;
+    if (t != null && t.active) {
+      swingPeakDps = max(swingPeakDps, t.gyroMagDps);
+      var a = normDeg(headingDeg - pinBearing);
+      if (a > 180) a -= 360;
+      // World frame is CCW-positive (left = +), so heading − pin > 0 means facing LEFT of the pin.
+      swingAimDeg = -a; // + = facing right of pin (display: R), − = left (L)
+    }
     if (t != null && t.active && t.lastSampleT != null) {
       final ts = t.lastSampleT!;
       _resolving = true;

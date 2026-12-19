@@ -146,6 +146,166 @@ class GlassRadar {
     return _raster(rec.endRecording(), n);
   }
 
+
+  // ---------------- dashboard (3 panels, 176x176) ----------------
+  static const int panel = 176;
+  static const _w = Color(0xFFFFFFFF);
+  static const _g = Color(0xFF909090);
+
+  static void _txt(Canvas c, String t, double cx, double cy, double fs,
+      {Color color = _w, FontWeight fw = FontWeight.w900, bool left = false}) {
+    final tp = TextPainter(
+      text: TextSpan(text: t, style: TextStyle(color: color, fontSize: fs, fontWeight: fw, height: 1.0)),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout(maxWidth: panel - 6.0);
+    tp.paint(c, Offset(left ? cx : cx - tp.width / 2, cy - tp.height / 2));
+  }
+
+  static Paint _st(double w, [Color col = _w]) => Paint()
+    ..color = col
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = w
+    ..strokeCap = StrokeCap.round;
+
+  static Canvas _newPanel(ui.PictureRecorder rec, String title) {
+    final c = Canvas(rec, Rect.fromLTWH(0, 0, panel.toDouble(), panel.toDouble()));
+    c.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(2, 2, 172, 172), const Radius.circular(10)), _st(3, _g));
+    _txt(c, title, 88, 17, 17, color: _g);
+    return c;
+  }
+
+  /// Dashboard panels (measured data only). Post-shot: HEAD / SWING / WEATHER.
+  /// Hole end: SCORE / HOLES / WEATHER.
+  static Future<List<Uint8List>> dashboardPanels(DashData d) async {
+    final out = <Uint8List>[];
+    ui.PictureRecorder rec;
+    Canvas c;
+    if (d.holeEnd) {
+      rec = ui.PictureRecorder();
+      c = _newPanel(rec, d.gameOver ? 'ROUND' : 'HOLE ${d.holeNo}');
+      _txt(c, d.scoreName, 88, 78, d.scoreName.length > 6 ? 30 : 38);
+      _txt(c, '${d.strokes}', 88, 126, 44);
+      _txt(c, 'Par${d.par}  ${d.diffStr}', 88, 158, 17, color: _g);
+      out.add(await _raster(rec.endRecording(), panel));
+      rec = ui.PictureRecorder();
+      c = _newPanel(rec, 'HOLES');
+      for (var i = 0; i < d.holeStrokes.length; i++) {
+        final y = 52.0 + i * 40;
+        final st = d.holeStrokes[i];
+        _txt(c, 'H${i + 1}', 16, y, 24, left: true, color: _g);
+        _txt(c, st == null ? '-' : '$st', 100, y, 32);
+        _txt(c, 'P${d.holePars[i]}', 160, y, 17, color: _g);
+        if (i == d.holeNo - 1) c.drawRect(Rect.fromLTWH(8, y - 18, 160, 36), _st(2.5));
+      }
+      out.add(await _raster(rec.endRecording(), panel));
+    } else {
+      // ---- 1: HEAD gauge ----
+      rec = ui.PictureRecorder();
+      c = _newPanel(rec, 'HEAD');
+      const ctr = Offset(88, 100);
+      const r = 62.0;
+      double ang(double deg) => pi + (deg.clamp(0, 30) / 30) * pi;
+      c.drawArc(Rect.fromCircle(center: ctr, radius: r), pi, pi, false, _st(6, _g));
+      for (var deg = 0; deg <= 30; deg += 5) {
+        final a = ang(deg.toDouble());
+        final big = deg % 10 == 0;
+        final r1 = r + 4, r0 = r - (big ? 14 : 8);
+        c.drawLine(ctr + Offset(cos(a) * r0, sin(a) * r0), ctr + Offset(cos(a) * r1, sin(a) * r1), _st(big ? 4 : 2.5));
+      }
+      for (final z in const [10.0, 15.0]) {
+        final a = ang(z);
+        final p0 = ctr + Offset(cos(a) * (r + 6), sin(a) * (r + 6));
+        final p1 = ctr + Offset(cos(a) * (r + 15) - sin(a) * 6, sin(a) * (r + 15) + cos(a) * 6);
+        final p2 = ctr + Offset(cos(a) * (r + 15) + sin(a) * 6, sin(a) * (r + 15) - cos(a) * 6);
+        c.drawPath(Path()..moveTo(p0.dx, p0.dy)..lineTo(p1.dx, p1.dy)..lineTo(p2.dx, p2.dy)..close(), Paint()..color = _w);
+      }
+      if (d.imu) {
+        final na = ang(d.headDeg);
+        c.drawLine(ctr, ctr + Offset(cos(na) * (r - 6), sin(na) * (r - 6)), _st(6));
+        c.drawCircle(ctr, 7, Paint()..color = _w);
+        _txt(c, '${d.headDeg.toStringAsFixed(1)}°', 88, 128, 34);
+        _txt(c, d.judgeWord, 88, 158, 22);
+      } else {
+        _txt(c, 'NO IMU', 88, 120, 32);
+      }
+      out.add(await _raster(rec.endRecording(), panel));
+      // ---- 2: SWING ----
+      rec = ui.PictureRecorder();
+      c = _newPanel(rec, 'SWING');
+      if (!d.imu) {
+        _txt(c, 'NO IMU', 88, 92, 32);
+      } else {
+        // address pitch + head tilt icon
+        _txt(c, '${d.addrPitch.round()}°', 70, 50, 36);
+        final hc = const Offset(142, 50);
+        c.drawCircle(hc, 11, _st(3.5));
+        final pa = d.addrPitch.clamp(-60.0, 60.0) * pi / 180; // negative = looking down
+        c.drawLine(hc, hc + Offset(cos(pa) * 22, -sin(pa) * 22), _st(4));
+        // aim offset
+        final ad = d.aimDeg.round();
+        final aim = ad == 0 ? 'C0°' : (ad < 0 ? 'L${-ad}°' : 'R$ad°');
+        _txt(c, aim, 66, 92, 32);
+        final ac = const Offset(142, 92);
+        c.drawLine(ac - const Offset(16, 0), ac + const Offset(16, 0), _st(2.5, _g));
+        if (ad != 0) {
+          final dir = ad < 0 ? -1.0 : 1.0;
+          c.drawLine(ac, ac + Offset(dir * 16, 0), _st(5));
+          c.drawPath(Path()..moveTo(ac.dx + dir * 24, ac.dy)..lineTo(ac.dx + dir * 12, ac.dy - 8)..lineTo(ac.dx + dir * 12, ac.dy + 8)..close(), Paint()..color = _w);
+        }
+        _txt(c, '${d.tempo.toStringAsFixed(1)}s', 66, 130, 32);
+        _txt(c, 'TEMPO', 142, 130, 15, color: _g);
+        _txt(c, 'PEAK ${d.peakDps.round()}°/s', 88, 160, 19);
+      }
+      out.add(await _raster(rec.endRecording(), panel));
+    }
+    // ---- 3: WEATHER ----
+    rec = ui.PictureRecorder();
+    c = _newPanel(rec, 'WEATHER');
+    if (!d.wxOk) {
+      _txt(c, '--', 88, 90, 48);
+    } else {
+      _wxIcon(c, const Offset(30, 50), d.wxCode);
+      _txt(c, d.wxWord, 112, 50, d.wxWord.length > 5 ? 20 : 24);
+      _txt(c, '${d.wxTemp.toStringAsFixed(1)}°C', 56, 88, 28);
+      _txt(c, '${d.wxHum.round()}%', 142, 88, 24);
+      // compass
+      const cc = Offset(36, 140);
+      c.drawCircle(cc, 26, _st(3, _g));
+      _txt(c, 'N', cc.dx, cc.dy - 17, 11, color: _g);
+      final to = (d.wxDir + 180) * pi / 180;
+      final dx = sin(to), dy = -cos(to);
+      c.drawLine(cc - Offset(dx * 14, dy * 14), cc + Offset(dx * 12, dy * 12), _st(5));
+      final tip = cc + Offset(dx * 21, dy * 21);
+      final px = -dy, py = dx;
+      c.drawPath(Path()..moveTo(tip.dx, tip.dy)..lineTo(cc.dx + dx * 8 + px * 8, cc.dy + dy * 8 + py * 8)..lineTo(cc.dx + dx * 8 - px * 8, cc.dy + dy * 8 - py * 8)..close(), Paint()..color = _w);
+      _txt(c, '${d.wxSpeed.toStringAsFixed(1)}m/s', 122, 130, 22);
+      _txt(c, d.wxCompass, 122, 156, 20, color: _g);
+    }
+    out.add(await _raster(rec.endRecording(), panel));
+    return out;
+  }
+
+  static void _wxIcon(Canvas c, Offset o, int code) {
+    final f = Paint()..color = _w;
+    if (code == 0) {
+      c.drawCircle(o, 9, f);
+      for (var i = 0; i < 8; i++) {
+        final a = i * pi / 4;
+        c.drawLine(o + Offset(cos(a) * 13, sin(a) * 13), o + Offset(cos(a) * 19, sin(a) * 19), _st(3));
+      }
+    } else if (code >= 51) {
+      c.drawOval(Rect.fromCenter(center: o + const Offset(0, -6), width: 36, height: 18), f);
+      for (var i = -1; i <= 1; i++) {
+        c.drawLine(o + Offset(i * 10.0 - 2, 8), o + Offset(i * 10.0 - 6, 18), _st(3));
+      }
+    } else {
+      c.drawOval(Rect.fromCenter(center: o, width: 38, height: 20), f);
+      c.drawCircle(o + const Offset(-5, -8), 8, f);
+      c.drawCircle(o + const Offset(6, -6), 6, f);
+    }
+  }
+
   static Future<Uint8List> dot() async {
     final rec = ui.PictureRecorder();
     final c = ui.Canvas(rec);
@@ -186,4 +346,16 @@ class GlassRadar {
     _arrowCache[idx] = out;
     return out;
   }
+}
+
+class DashData {
+  bool holeEnd = false, gameOver = false, imu = false, wxOk = false;
+  double headDeg = 0, addrPitch = 0, aimDeg = 0, tempo = 0, peakDps = 0;
+  double wxTemp = 0, wxHum = 0, wxSpeed = 0, wxDir = 0;
+  int wxCode = 0, par = 4, holeNo = 1, strokes = 0;
+  String judgeWord = '', scoreName = '', diffStr = '', wxWord = '', wxCompass = '';
+  List<int?> holeStrokes = const [];
+  List<int> holePars = const [];
+  String key() => '$holeEnd$gameOver$imu$wxOk$headDeg$addrPitch$aimDeg$tempo$peakDps$wxTemp$wxHum$wxSpeed$wxDir'
+      '$wxCode$par$holeNo$strokes$judgeWord$scoreName$diffStr$holeStrokes';
 }

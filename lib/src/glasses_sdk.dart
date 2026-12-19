@@ -121,6 +121,8 @@ class GlassesSdk {
           {bool initial = false}) =>
       _method.invokeMethod(
           'sendCanvasTexts', {'elements': elements, 'initial': initial});
+  Future<Uint8List?> captureScreenshot() =>
+      _method.invokeMethod<Uint8List>('captureScreenshot');
   Future<void> clearCanvas() => _method.invokeMethod('clearCanvas');
   Future<void> closeCanvas() => _method.invokeMethod('closeCanvas');
   Future<void> removeCanvasImage(int id) =>
